@@ -1,0 +1,228 @@
+// Prisma Schema - AI情绪伴侣数据模型
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== 认证相关（better-auth 要求）====================
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified Boolean   @default(false)
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // 关联
+  sessions      Session[]
+  accounts      Account[]
+  profile       UserProfile?
+  conversations Conversation[]
+  memories      Memory[]
+  taskCards     TaskCard[]
+  crisisLogs    CrisisLog[]
+
+  @@map("users")
+}
+
+// ==================== 下一步任务卡片（可执行行动）====================
+
+model TaskCard {
+  id          String   @id @default(cuid())
+  userId      String
+  /// 卡片标题（简短）
+  title       String
+  /// 具体行动内容（可执行）
+  action      String
+  /// 为什么做这个动作
+  reason      String?
+  /// 建议完成时间（自然截止）
+  dueAt       DateTime?
+  /// 稍后提醒：在此之前不展示（仍为 pending）
+  snoozeUntil DateTime?
+  /// 状态：pending | completed | dismissed
+  status      String   @default("pending")
+  /// 来源消息（用于追溯）
+  sourceText  String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  completedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status, createdAt])
+  @@index([userId, status, snoozeUntil])
+  @@map("task_cards")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  token     String   @unique
+  expiresAt DateTime
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  userId                String
+  accountId             String
+  providerId            String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("accounts")
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@map("verifications")
+}
+
+// ==================== 用户档案（AI个性化核心）====================
+
+model UserProfile {
+  id               String   @id @default(cuid())
+  userId           String   @unique
+  /// AI伴侣的名字
+  assistantName    String   @default("小灵")
+  /// 用户摘要 JSON，每50次对话更新一次
+  profileSummary   Json?
+  /// 对话总次数
+  conversationCount Int     @default(0)
+  /// 风险等级: low | medium | high | critical
+  riskLevel        String   @default("low")
+  /// 成长等级 1-5：初识 / 熟悉 / 亲近 / 默契 / 知己
+  growthLevel      Int      @default(1)
+  /// 成长经验值（每条消息 +5）
+  growthXP         Int      @default(0)
+  /// 累计消息总数
+  totalMessages    Int      @default(0)
+  /// 用户最近一次成功进入对话流程的发言时间（用于关系「冷落」衰减展示）
+  lastUserMessageAt DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_profiles")
+}
+
+// ==================== 对话会话 ====================
+
+model Conversation {
+  id        String    @id @default(cuid())
+  userId    String
+  title     String?
+  /// 当前会话情绪摘要
+  emotionSummary String?
+  /// 消息数量
+  messageCount   Int      @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  endedAt   DateTime?
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  @@index([userId])
+  @@map("conversations")
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  /// user | assistant
+  role           String
+  content        String
+  /// 情绪分析结果 JSON
+  emotionData    Json?
+  /// 消耗的 token 数
+  tokenCount     Int?
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId])
+  @@map("messages")
+}
+
+// ==================== 记忆条目（长期记忆元数据）====================
+
+model Memory {
+  id          String   @id @default(cuid())
+  userId      String
+  /// qdrant 中的向量 ID
+  vectorId    String   @unique
+  /// 记忆类型: profile | preference | emotion_trigger | important_event | relationship | habit | mental_health | follow_up
+  memoryType  String
+  /// 记忆内容（明文）
+  content     String
+  /// 重要性: 1-5
+  importance  Int      @default(3)
+  /// 访问次数（用于 TTL 衰减）
+  accessCount Int      @default(0)
+  /// 过期时间（低重要性记忆自动归档）
+  expiresAt   DateTime?
+  /// 主动跟进时间（follow_up 类型专用）
+  followUpAt  DateTime?
+  /// 主动关心时 AI 要说的内容提示
+  followUpContent String?
+  /// 是否已主动发送过
+  followUpSent Boolean @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, memoryType])
+  @@index([userId, followUpAt, followUpSent])
+  @@map("memories")
+}
+
+// ==================== 危机干预日志 ====================
+
+model CrisisLog {
+  id         String   @id @default(cuid())
+  userId     String
+  /// 触发危机的消息内容
+  trigger    String
+  /// 危机级别: medium | high | critical
+  level      String
+  /// 系统是否已响应
+  responded  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("crisis_logs")
+}
